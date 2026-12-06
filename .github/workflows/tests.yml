@@ -45,4 +45,4 @@ jobs:
         run: bash tools/install_ryu.sh
 
       - name: Run the controller/topology demo
-        run: sudo env "PATH=$PATH" bash demo.sh
+        run: sudo env "PATH=$PWD/.venv/bin:$PATH" bash demo.sh
