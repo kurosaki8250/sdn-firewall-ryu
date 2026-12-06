@@ -66,6 +66,9 @@ The important comparison is **port 80 vs port 8080**: same host, same cable,
 same switch. Port 8080 returns `http_code=200`, which proves the network is
 healthy and only the configured rules are blocking traffic.
 
+The flow lines are trimmed for readability; the raw `ovs-ofctl` dump also shows
+`cookie`, `duration`, `n_packets`, `n_bytes` and the flow's idle timeout.
+
 `exit=28` is curl's timeout — the SYN was *silently dropped*. A closed port
 would have produced `exit=7` (connection refused, an RST from the kernel).
 

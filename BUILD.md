@@ -150,9 +150,10 @@ priority=0 actions=CONTROLLER:65535
 ```
 
 `http_code=200` on port 8080 proves the network itself is healthy - only the
-configured rules are blocking traffic. The `n_packets` counters in the flow
-table show that the second ping and the curl retries are handled by the switch,
-not the controller.
+configured rules are blocking traffic. The flow lines above are trimmed for
+readability; a real `ovs-ofctl` dump also carries `cookie`, `duration`,
+`n_packets` and `n_bytes`, and those counters show that the second ping and the
+curl retries are handled by the switch, not the controller.
 
 ---
 
@@ -204,7 +205,8 @@ The upstream repo did not run as documented. Fixes applied:
    pip route that works with Ryu 4.34, and `tools/install_ryu.sh` isolates it
    in a venv.
 5. **Added** `Dockerfile`, `docker-entrypoint.sh`, `demo.sh`, `run.ps1`,
-   `run.sh`, and this file. The original `README.md` is untouched.
+   `run.sh`, and this file. The README was rewritten to document the actual
+   policy, the verified results, and the remaining limitations.
 6. **The controller listened on `0.0.0.0`.** `demo.sh` now passes
    `--ofp-listen-host 127.0.0.1`, so the unauthenticated OpenFlow channel is not
    exposed on every interface. The README's loopback claim is now true.
