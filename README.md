@@ -1,9 +1,9 @@
 # SDN Firewall with Ryu and Mininet
 
-An SDN-based firewall that runs as an OpenFlow controller. Instead of filtering
-traffic on a host or in a middlebox, the policy lives in the controller: the
-switch forwards nothing on its own, and every decision — allow, drop, log — is
-made in `firewall.py`.
+A **default-deny** OpenFlow 1.3 firewall that runs as an SDN controller. The
+switch starts with only a table-miss rule; the first packet of every flow is
+sent to `firewall.py`, which decides whether to allow or drop it and then
+installs a flow so the switch handles the rest at line rate.
 
 Built with **Ryu 4.34**, **Mininet 2.3.0** and **Open vSwitch 2.17** on
 **Ubuntu 22.04**.
@@ -12,15 +12,21 @@ Built with **Ryu 4.34**, **Mininet 2.3.0** and **Open vSwitch 2.17** on
 
 ## What it does
 
-| Rule | Implementation | Verified |
+| Capability | Implementation | Result |
 | --- | --- | --- |
-| Block ICMP (ping) | `ipv4.proto == 1` | ✅ 100% packet loss |
-| Block TCP/UDP ports | `tcp.dst_port` / `udp.dst_port` in `blocked_ports` | ✅ port 80 times out, 8080 works |
-| Block IP addresses | `src_ip` / `dst_ip` in `blocked_ips` | ✅ bidirectional |
-| Log dropped packets | `[DROP #n]` entries on the controller | ✅ 7 drops recorded |
+| Default-deny IPv4 | `default_deny = True`; only `allowed_ports` pass | Unlisted traffic is dropped |
+| Allowlist ports | `allowed_ports = [8080]` | TCP/8080 returns HTTP 200 |
+| Block TCP/UDP ports | `blocked_ports`, including ranges such as `(8000, 8100)` or `'80-90'` | TCP/80 times out |
+| Block IPs and networks | `blocked_ips` and `blocked_cidrs` (`10.0.0.0/24`) | Exact and CIDR matches |
+| Block ping without breaking PMTU | Drop ICMP **echo request** (`type 8`) only; allow types 3, 11, 12 | `ping` fails, ICMP errors still pass |
+| ARP spoof guard | Learn `IP -> MAC` from ARP; drop a conflicting claim | A second MAC for a known IP is dropped |
+| IPv6 policy | Explicit default-deny (`eth_type=0x86dd`) | No silent IPv6 bypass |
+| Malformed packet safety | `try/except` around parsing; counted in `errors` | A bad frame does not kill the switch connection |
+| MAC learning | `mac_to_port[dpid]` | Learned destinations are unicast, not flooded |
+| Proactive enforcement | Priority-100 drop flows and priority-50 allow flows with idle timeouts | First packet is logged; later packets are handled by the switch |
 
-Rules are plain Python lists at the top of `firewall.py`, so changing policy is
-a one-line edit.
+Policy is plain Python at the top of `firewall.py`, so changing it is a
+one-line edit.
 
 ---
 
@@ -30,18 +36,10 @@ Real output from `bash run.sh` on Ubuntu 22.04 (WSL2, kernel
 `6.18.33.2-microsoft-standard-WSL2`):
 
 ```text
-=== 1/3  Starting Ryu controller (firewall.py) ===
+=== 1/4  Starting Ryu controller (firewall.py) ===
     controller listening on 127.0.0.1:6633
 
-=== 2/3  Booting topology and running tests ===
-*** Creating network
-*** Adding hosts: h1 h2
-*** Adding switches: s1
-*** Adding links: (h1, s1) (h2, s1)
-*** Starting controller c0
-*** Starting 1 switches: s1 ...
-*** Waiting for switches to connect: s1
-
+=== 2/4  Booting topology and running tests ===
 --- ICMP: h1 ping h2 (expect 100% packet loss) ---
 2 packets transmitted, 0 received, 100% packet loss, time 1027ms
 
@@ -54,14 +52,14 @@ http_code=200 exit=0
 --- pingall ---
 *** Results: 100% dropped (0/2 received)
 
-=== 3/3  Packets dropped by the controller ===
-[DROP #1] Blocked ICMP packet from 10.0.0.1 to 10.0.0.2
-[DROP #2] Blocked ICMP packet from 10.0.0.1 to 10.0.0.2
-[DROP #3] Blocked TCP packet on port 80 from 10.0.0.1 to 10.0.0.2
-[DROP #4] Blocked TCP packet on port 80 from 10.0.0.1 to 10.0.0.2
-[DROP #5] Blocked TCP packet on port 80 from 10.0.0.1 to 10.0.0.2
-[DROP #6] Blocked ICMP packet from 10.0.0.1 to 10.0.0.2
-[DROP #7] Blocked ICMP packet from 10.0.0.2 to 10.0.0.1
+--- flow table (priority 100 = drop, 50 = allow) ---
+priority=100,ipv6 actions=drop
+priority=100,icmp,nw_src=10.0.0.1,nw_dst=10.0.0.2,icmp_type=8 actions=drop
+priority=100,icmp,nw_src=10.0.0.2,nw_dst=10.0.0.1,icmp_type=8 actions=drop
+priority=100,tcp,tp_dst=80 actions=drop
+priority=50,tcp,nw_src=10.0.0.2,nw_dst=10.0.0.1,tp_src=8080,tp_dst=52452 actions=output:1
+priority=50,tcp,nw_src=10.0.0.1,nw_dst=10.0.0.2,tp_src=52452,tp_dst=8080 actions=output:2
+priority=0 actions=CONTROLLER:65535
 ```
 
 The important comparison is **port 80 vs port 8080**: same host, same cable,
@@ -70,6 +68,19 @@ healthy and only the configured rules are blocking traffic.
 
 `exit=28` is curl's timeout — the SYN was *silently dropped*. A closed port
 would have produced `exit=7` (connection refused, an RST from the kernel).
+
+The flow table is the point of the rewrite: blocked traffic is not punted to
+the controller forever. The first packet installs a high-priority drop flow;
+later packets match it and never reach Python. Allowed flows get a lower-
+priority flow with the learned output port, so replies are unicast.
+
+Controller drops are logged once per flow, then rate-limited:
+
+```text
+[DROP #1] ICMP echo request 10.0.0.1 -> 10.0.0.2
+[DROP #2] blocked TCP destination port 80 (10.0.0.1 -> 10.0.0.2)
+[DROP #3] ICMP echo request 10.0.0.2 -> 10.0.0.1
+```
 
 ---
 
@@ -80,7 +91,7 @@ would have produced `exit=7` (connection refused, an RST from the kernel).
         |  Ryu controller                  |
         |  firewall.py                     |
         |  control plane                   |
-        |  127.0.0.1:6633                  |
+        |  127.0.0.1:6633 (loopback only)  |
         +---------------+------------------+
                         |  OpenFlow 1.3
                         |
@@ -95,24 +106,31 @@ would have produced `exit=7` (connection refused, an RST from the kernel).
               +---------+ +---------+
 ```
 
-Two hosts, one switch, one controller. The switch has **no forwarding rules of
-its own** — it asks the controller about every packet.
+Two hosts, one switch, one controller. The controller binds to loopback; Ryu's
+default of `0.0.0.0` would expose the unauthenticated OpenFlow channel on every
+interface.
 
 ### The packet lifecycle
 
-1. `s1` connects to Ryu and sends `OFPSwitchFeatures`.
-2. Ryu installs a single **table-miss** flow: *anything unmatched → send to the
-   controller, do not buffer* (`priority=0`, `OFPP_CONTROLLER`,
-   `OFPCML_NO_BUFFER`).
-3. Every packet now arrives as `EventOFPPacketIn`.
-4. `packet_in_handler` parses it and applies the rules in order: blocked IP →
-   blocked port → ICMP.
-5. A blocked packet is dropped by **not replying**. The switch kept no copy, so
-   silence is the drop.
-6. An allowed packet is flooded out with `OFPPacketOut` and `data=msg.data`.
+1. `s1` connects and sends `OFPSwitchFeatures`.
+2. Ryu installs a **table-miss** flow: anything unmatched → controller, no
+   buffering (`priority=0`, `OFPP_CONTROLLER`, `OFPCML_NO_BUFFER`).
+3. Ryu also installs an explicit IPv6 drop (`eth_type=0x86dd`, `priority=100`).
+4. The first packet of every other flow arrives as `EventOFPPacketIn`.
+5. `packet_in_handler` parses safely, learns the source MAC, and applies policy:
+   - ARP: inspect for spoofing, then forward;
+   - blocked IP/CIDR: drop and install a drop flow;
+   - blocked port/range: drop and install a drop flow;
+   - ICMP echo request: drop; ICMP errors: allow;
+   - allowlisted port: allow and install an allow flow;
+   - anything else: default-deny and install a drop flow.
+6. Blocked traffic is dropped by returning no packet-out. The first packet also
+   installs a priority-100 drop flow with `idle_timeout=30`.
+7. Allowed traffic gets a priority-50 allow flow with the learned output port
+   and `idle_timeout=60`, then the current packet is sent with `data=msg.data`.
 
-A full walkthrough — including the OpenFlow handshake, why ARP must be allowed,
-and the buffer bug that broke the original code — is in
+A full walkthrough — including the OpenFlow handshake, the ARP guard, and the
+buffer bug that broke the original code — is in
 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ---
@@ -128,8 +146,9 @@ WSL2's kernel ships the `openvswitch` module that Mininet needs. Double-click
 wsl --cd "<path to this folder>" -d Ubuntu-22.04 -- bash run.sh
 ```
 
-`run.sh` installs anything missing, patches Ryu for modern eventlet, and runs
-the demo. If WSL is missing: `wsl --install -d Ubuntu-22.04`, then reboot.
+`run.sh` installs Mininet/OVS with `apt` if missing, creates an isolated
+`.venv` with Ryu 4.34, patches Ryu for modern eventlet, and runs the demo.
+If WSL is missing: `wsl --install -d Ubuntu-22.04`, then reboot.
 
 ### Docker
 
@@ -150,8 +169,8 @@ bash run.sh
 ### Manual, two terminals
 
 ```bash
-# terminal 1 — controller
-ryu-manager firewall.py
+# terminal 1 — controller, loopback only
+ryu-manager --ofp-listen-host 127.0.0.1 firewall.py
 
 # terminal 2 — network
 sudo python3 sdn_topology.py
@@ -166,6 +185,7 @@ mininet> h1 curl -m 3 http://10.0.0.2/           # blocked, times out
 mininet> h2 python3 -m http.server 8080 &
 mininet> h1 curl -m 3 http://10.0.0.2:8080/      # allowed, HTTP 200
 mininet> pingall
+mininet> sh ovs-ofctl -O OpenFlow13 dump-flows s1
 mininet> exit
 ```
 
@@ -176,11 +196,22 @@ mininet> exit
 Edit the top of `firewall.py`:
 
 ```python
-self.blocked_ips = []          # e.g. ['10.0.0.1'] to block h1 entirely
-self.blocked_ports = [22, 80]  # SSH and HTTP
+self.blocked_ips = []              # exact addresses
+self.blocked_cidrs = []            # e.g. ['10.0.0.0/24']
+self.blocked_ports = [22, 80]      # ints, (8000, 8100), or '80-90'
+self.allowed_ports = [8080]        # default-deny allowlist
+self.block_icmp_echo = True
+self.default_deny = True
 ```
 
-Re-run the launcher. No rebuild is needed for the WSL/Linux route.
+`blocked_ports` and `allowed_ports` match both source and destination ports.
+`blocked_ports` wins over `allowed_ports`. Allow flows expire after 60 seconds
+of inactivity; drop flows after 30. Restart the controller for an immediate,
+clean policy change.
+
+Set `default_deny = False` to get the old blacklist behavior (forward anything
+not explicitly blocked) — useful for comparing the two designs, not for a
+real firewall.
 
 ---
 
@@ -194,14 +225,22 @@ python tests/test_firewall_logic.py
 ```
 
 ```text
-Ran 10 tests in 0.001s
+Ran 26 tests in 0.002s
 OK
 ```
 
-The suite stubs the Ryu modules and asserts that ICMP, blocked TCP/UDP ports and
-blocked source/destination IPs are dropped, that ARP and allowed traffic are
-forwarded, and that the packet-out carries its payload when the switch does not
-buffer.
+The suite stubs the Ryu modules and checks:
+
+- table-miss and IPv6 drop installation;
+- ICMP echo request drop and ICMP error allow (PMTU);
+- blocked TCP/UDP ports, bare `(low, high)` tuples and `'80-90'` ranges;
+- allowlisted ports and default-deny;
+- bounded/unbounded packet-out payload handling;
+- MAC learning and unicast output;
+- exact-IP and CIDR blocking;
+- ARP forwarding and ARP spoof rejection;
+- malformed packets, IPv6 and unknown EtherTypes;
+- drop counters and rate-limited logging.
 
 CI runs the same suite on Python 3.10–3.12 — see
 [`.github/workflows/tests.yml`](.github/workflows/tests.yml).
@@ -222,6 +261,7 @@ CI runs the same suite on Python 3.10–3.12 — see
 ├── docker-entrypoint.sh        Starts OVS inside the container
 ├── requirements.txt            Pinned Ryu / eventlet / dnspython
 ├── tools/
+│   ├── install_ryu.sh          Isolated venv install for Ryu 4.34
 │   └── patch_ryu_wsgi.py       Compatibility patch for Ryu 4.34 + eventlet
 ├── tests/
 │   └── test_firewall_logic.py  Offline unit tests (no Linux required)
@@ -235,23 +275,35 @@ CI runs the same suite on Python 3.10–3.12 — see
 
 ## Design notes and limitations
 
-This is a teaching implementation. It is correct, but deliberately simple, and
-these are the trade-offs worth knowing:
+This is still a teaching implementation. It is now correct and testable, but
+these trade-offs remain:
 
-1. **Reactive, not proactive.** Every packet is punted to the controller. A real
-   firewall would install high-priority *drop* flows so the switch discards
-   blocked traffic at line rate and the controller is never consulted.
-2. **It is a hub, not a switch.** `OFPP_FLOOD` is used and `mac_to_port` is never
-   populated, so there is no MAC learning.
-3. **Destination-only port matching.** `tcp.dst_port` only — traffic *from* a
-   blocked port is not filtered.
-4. **Stateless.** It cannot distinguish a solicited reply from an unsolicited
-   connection, so it cannot express "allow responses to outbound flows".
-5. **Rules are in memory.** Restarting Ryu resets the policy.
-6. **IPv4 only.** IPv6 has no `ipv4` header and therefore falls through
-   unfiltered.
-7. **ARP must stay allowed.** Without it the hosts cannot resolve each other and
-   nothing works — including the tests that are supposed to succeed.
+1. **Stateless.** There is no connection tracking, so "allow replies to
+   outbound flows" is expressed by matching ports in both directions. A
+   production firewall would use conntrack or a multi-table pipeline.
+2. **Port rules are global.** `blocked_ports` / `allowed_ports` apply to every
+   host, not per source/destination pair.
+3. **Allow flows are per 5-tuple.** A port scan can create many short-lived
+   flows. Idle timeouts (30/60 s) bound the table, but a determined scan still
+   costs controller work. A production design would use a default-drop flow in
+   a separate table.
+4. **ARP guard is first-come, first-served.** It detects a conflicting claim
+   for an IP already learned, but an attacker who speaks first wins until the
+   entry expires or the controller restarts. It is not cryptographic ARP
+   security (802.1X / DAI / static bindings).
+5. **IPv6 is default-denied, not implemented.** That is explicit policy, not
+   an accidental bypass. Adding IPv6 means adding IPv6 matches and tests.
+6. **Policy is in memory.** Restarting Ryu resets the policy and learned state.
+7. **The OpenFlow channel is loopback-only but unauthenticated.** It is not
+   exposed on the network, but there is no TLS. For a remote controller, use
+   OpenFlow TLS (`--ctl-privkey`, `--ctl-cert`, `--ca-certs`).
+8. **Ryu 4.34 is old.** `tools/install_ryu.sh` pins an isolated venv with
+   `setuptools<58`, `pbr`, and `eventlet` versions that work. Do not install
+   Ryu into the system Python.
+9. **MAC learning is per-dpid and flat.** No VLANs, no port security, no STP.
+10. **`OFPP_FLOOD` is still used for unknown destinations and ARP.** That is
+    correct for a single-switch learning bridge; a real fabric needs a
+    controller-driven topology or a proper L2 protocol.
 
 ---
 
@@ -259,11 +311,13 @@ these are the trade-offs worth knowing:
 
 | Symptom | Cause |
 | --- | --- |
-| `Cannot import name 'ALREADY_HANDLED'` | Ryu 4.34 vs eventlet ≥ 0.31 — run `tools/patch_ryu_wsgi.py` |
-| `ryu-manager: command not found` | Ryu not installed — use `run.sh`, which installs it |
-| Mininet hangs at "Waiting for switches to connect" | Controller not listening on 6633 |
+| `Cannot import name 'ALREADY_HANDLED'` | Ryu 4.34 vs eventlet ≥ 0.31 — run `tools/install_ryu.sh` |
+| `ryu-manager: command not found` | Ryu not installed — use `run.sh`, which creates `.venv` |
+| Mininet hangs at "Waiting for switches to connect" | Controller not listening on 6633; check `--ofp-listen-host` |
 | `openvswitch` module missing | Kernel without OVS — use WSL2 rather than Docker Desktop |
 | Everything drops, no `[DROP]` lines | Packet-out without `data=` — see `docs/ARCHITECTURE.md` |
+| `ovs-ofctl: ... is not a bridge` inside Mininet | Run `sh ovs-ofctl -O OpenFlow13 dump-flows s1` from the Mininet CLI |
+| A host is blocked after changing its MAC | ARP guard has the old mapping; restart the controller or wait for the TTL |
 
 ---
 
@@ -283,18 +337,29 @@ Use WSL2, Docker, or Linux. WSL2 is the most reliable on Windows.
 Based on [ebongemma007/SDN-Firewall](https://github.com/ebongemma007/SDN-Firewall)
 by Emmanuel Ebong (MIT).
 
-The original code did not run as documented. This repository fixes three real
-defects and adds the runtime harness, tests and documentation:
+The original code did not run as documented. This repository fixes the
+functional defects and adds the runtime harness, tests and documentation:
 
 1. **`blocked_ips` defaulted to `10.0.0.1`** — that is `h1`'s own address, so
    every packet was dropped by the IP rule and the ICMP/port rules could never
    be observed.
 2. **`OFPPacketOut` never passed `data=msg.data`** — OVS reports `n_buffers=0`,
    so packet-ins arrive with `OFP_NO_BUFFER`. Without the payload the switch had
-   nothing to transmit, ARP never resolved, and the network was dead. The ping
-   "passed" for entirely the wrong reason.
+   nothing to transmit, ARP never resolved, and the network was dead.
 3. **A duplicate controller** was created by passing `controller=RemoteController`
    *and* calling `addController()`.
+4. **The controller listened on `0.0.0.0`** — it now binds loopback only.
+5. **"Block ICMP" blocked every ICMP type**, including PMTU and traceroute
+   errors. It now drops only echo requests and allows error types.
+6. **Blocked packets still hit the controller forever.** The firewall now
+   installs priority-100 drop flows with idle timeouts.
+7. **Default-allow / IPv6 bypass.** The policy is now default-deny, and IPv6 is
+   explicitly dropped instead of falling through.
+8. **No MAC learning or ARP inspection.** Both are now implemented.
+9. **Malformed packets could disconnect the switch.** Parsing is guarded and
+   counted.
+10. **Ryu was patched in system site-packages.** It is now installed in an
+    isolated `.venv` by `tools/install_ryu.sh`.
 
 Also fixed: the README's `apt install python3-ryu` package does not exist in any
 Ubuntu suite, and Ryu 4.34 crashes on modern eventlet (`ALREADY_HANDLED`).
