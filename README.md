@@ -242,7 +242,8 @@ The suite stubs the Ryu modules and checks:
 - malformed packets, IPv6 and unknown EtherTypes;
 - drop counters and rate-limited logging.
 
-CI runs the same suite on Python 3.10–3.12 — see
+CI runs the same suite on Python 3.10–3.12, plus the full Mininet
+controller/topology demo on Ubuntu 22.04 — see
 [`.github/workflows/tests.yml`](.github/workflows/tests.yml).
 
 ---

@@ -257,6 +257,9 @@ Verified end-to-end on this machine in **WSL2 (Ubuntu 22.04.5 LTS, kernel
 - `python tests\test_firewall_logic.py` passes (26/26), covering ICMP, ports,
   ranges, IP/CIDR, default-deny, MAC learning, ARP spoofing, malformed packets,
   IPv6, unknown EtherTypes, counters and rate-limited logging.
+- GitHub Actions also runs the **Mininet end-to-end demo** on Ubuntu 22.04
+  (install Mininet/OVS, create the Ryu venv, run `demo.sh`), so the green CI
+  badge covers the real data plane, not only the stubbed unit tests.
 - `bash demo.sh` exits 0 and produces:
 
   | Test | Result |
@@ -268,5 +271,6 @@ Verified end-to-end on this machine in **WSL2 (Ubuntu 22.04.5 LTS, kernel
   | controller log | 3 `[DROP]` entries for ICMP and TCP/80 |
   | flow table | priority-100 drop flows and priority-50 allow flows with output ports |
 
-The Docker route was not exercised here (Docker is not installed), but it uses
-the same code, packages and patch script.
+The Docker route was not exercised locally (Docker is not installed), but it
+uses the same code, packages and patch script. The native Mininet path is
+covered by the GitHub Actions integration job.
