@@ -28,3 +28,21 @@ jobs:
 
       - name: Run unit tests
         run: python tests/test_firewall_logic.py
+
+  integration:
+    name: Mininet end-to-end (Ubuntu 22.04)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Mininet, Open vSwitch and Python venv
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mininet openvswitch-switch python3-venv curl
+          sudo modprobe openvswitch || true
+
+      - name: Install Ryu 4.34 in an isolated venv
+        run: bash tools/install_ryu.sh
+
+      - name: Run the controller/topology demo
+        run: sudo env "PATH=$PATH" bash demo.sh
