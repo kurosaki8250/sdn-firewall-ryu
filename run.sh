@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Native Linux / WSL2 launcher (no Docker).
-# Installs Mininet + Ryu if they are missing, then runs the demo.
+# Installs Mininet + an isolated Ryu venv if missing, then runs the demo.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -11,7 +11,7 @@ fi
 
 need=()
 command -v mn >/dev/null 2>&1 || need+=(mininet openvswitch-switch)
-command -v ryu-manager >/dev/null 2>&1 || need+=(python3-pip python3-distutils)
+python3 -c 'import venv, ensurepip' >/dev/null 2>&1 || need+=(python3-venv)
 
 if [ ${#need[@]} -gt 0 ]; then
     echo "Installing: ${need[*]}"
@@ -19,15 +19,13 @@ if [ ${#need[@]} -gt 0 ]; then
     sudo apt-get install -y "${need[@]}" curl
 fi
 
-if ! command -v ryu-manager >/dev/null 2>&1; then
-    echo "Installing Ryu 4.34 (pinned setuptools, eventlet and dnspython)"
-    sudo -H python3 -m pip install "setuptools<58" "pbr==5.11.1" wheel
-    sudo -H python3 -m pip install --no-build-isolation \
-        "ryu==4.34" "eventlet==0.33.3" "dnspython==2.1.0"
+VENV="$PWD/.venv"
+if [ ! -x "$VENV/bin/ryu-manager" ]; then
+    echo "Installing Ryu 4.34 into $VENV (isolated from system Python)"
+    bash tools/install_ryu.sh "$VENV"
 fi
 
-# Ryu 4.34 imports an eventlet API that was removed in eventlet 0.31.
-# Idempotent, so it is safe to run on every launch.
-sudo python3 tools/patch_ryu_wsgi.py
-
-sudo bash demo.sh
+# demo.sh runs as root, but needs the venv's ryu-manager.  sudo resets PATH by
+# default, so pass it explicitly.
+export PATH="$VENV/bin:$PATH"
+sudo env "PATH=$PATH" bash demo.sh

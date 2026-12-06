@@ -1,11 +1,14 @@
 # Runtime dependencies for the Ryu controller.
 #
-# Ryu 4.34's setup.py uses setuptools' easy_install API, removed in
-# setuptools 58. Install with:
+# Install with:
+#     bash tools/install_ryu.sh
+# or:
+#     bash run.sh
 #
-#   python3 -m pip install "setuptools<58" "pbr==5.11.1" wheel
-#   python3 -m pip install --no-build-isolation -r requirements.txt
-#   python3 tools/patch_ryu_wsgi.py
+# Do not run `pip install -r requirements.txt` directly in a fresh modern
+# environment: Ryu 4.34's setup.py uses the easy_install API removed in
+# setuptools 58.  tools/install_ryu.sh creates an isolated venv, installs
+# setuptools<58/pbr first, then installs these with --no-build-isolation.
 #
 # eventlet is pinned to the last release Ryu 4.34 works with, and dnspython is
 # pinned because eventlet 0.33.3 breaks on dnspython 1.x under Python 3.10.
