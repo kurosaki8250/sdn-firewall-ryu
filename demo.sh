@@ -4,7 +4,10 @@
 #   1. starts the Ryu controller (firewall.py) on port 6633
 #   2. boots the Mininet topology from sdn_topology.py
 #   3. exercises the ICMP, port and IP blocking rules
-#   4. prints the packets the controller dropped
+#   4. prints the flow table and the packets the controller dropped
+#
+# The controller listens on loopback only.  Ryu's default is 0.0.0.0, which
+# exposes the unauthenticated OpenFlow control channel on every interface.
 #
 # Must run as root, because Mininet creates network namespaces and switches.
 set -u
@@ -25,8 +28,9 @@ if ! ovs-vsctl show >/dev/null 2>&1; then
         ovs-ctl --system-id=random start >/dev/null 2>&1 || true
 fi
 
-echo "=== 1/3  Starting Ryu controller (firewall.py) ==="
-ryu-manager --ofp-tcp-listen-port 6633 firewall.py >"$LOG" 2>&1 &
+echo "=== 1/4  Starting Ryu controller (firewall.py) ==="
+ryu-manager --ofp-listen-host 127.0.0.1 --ofp-tcp-listen-port 6633 \
+    firewall.py >"$LOG" 2>&1 &
 RYU_PID=$!
 
 cleanup() {
@@ -51,7 +55,7 @@ fi
 echo "    controller listening on 127.0.0.1:6633"
 
 echo
-echo "=== 2/3  Booting topology and running tests ==="
+echo "=== 2/4  Booting topology and running tests ==="
 python3 sdn_topology.py <<'MININET'
 h2 nohup python3 -m http.server 80 >/tmp/h2-80.log 2>&1 &
 h2 nohup python3 -m http.server 8080 >/tmp/h2-8080.log 2>&1 &
@@ -64,15 +68,22 @@ py print("\n--- TCP/8080: allowed port (expect http_code=200 exit=0) ---")
 h1 curl -s -m 3 -o /dev/null -w "http_code=%{http_code} exit=%{exitcode}\n" http://10.0.0.2:8080/
 py print("\n--- pingall ---")
 pingall
+py print("\n--- flow table (priority 100 = drop, 50 = allow) ---")
+sh ovs-ofctl -O OpenFlow13 dump-flows s1
 exit
 MININET
 
 echo
-echo "=== 3/3  Packets dropped by the controller ==="
+echo "=== 3/4  Packets dropped by the controller ==="
 if grep -qF '[DROP' "$LOG"; then
     grep -F '[DROP' "$LOG" | sed 's/^.*\[DROP/[DROP/'
 else
     echo "    (no drops logged)"
 fi
+
+echo
+echo "=== 4/4  Note ==="
+echo "    Drops are logged once per flow, then installed as high-priority"
+echo "    drop flows so the switch enforces them without the controller."
 echo
 echo "Full controller log: $LOG"
